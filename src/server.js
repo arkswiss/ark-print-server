@@ -1,105 +1,143 @@
 #!/usr/bin/env node
 
-const express = require('express');
-const cors = require('cors');
-const helmet = require('helmet');
+const { randomUUID } = require('crypto');
 const path = require('path');
-const fs = require('fs');
-const { v4: uuidv4 } = require('uuid');
-const printer = require('./printer');
-const logger = require('./logger');
+const express = require('express');
+const helmet = require('helmet');
 const config = require('./config');
+const logger = require('./logger');
+const printer = require('./printer');
+const { scanPrinters } = require('./scanner');
+const { isPrivateIpv4, localOnly, requireToken } = require('./access');
+const { version } = require('../package.json');
+
+// ARK Stock gives up after 15 seconds, so every print request is answered before that.
+const RESPONSE_TIMEOUT = 12000;
+// Room for 100 labels with embedded logos, the largest batch ARK Stock sends.
+const BODY_LIMIT = '10mb';
 
 const app = express();
+app.set('query parser', 'simple');
 
-// Middleware
 app.use(helmet({
-  contentSecurityPolicy: false // Pour permettre l'interface web
+  contentSecurityPolicy: {
+    useDefaults: false,
+    directives: {
+      defaultSrc: ["'none'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'unsafe-inline'"],
+      imgSrc: ["'self'", 'data:'],
+      connectSrc: ["'self'"],
+      formAction: ["'self'"],
+      baseUri: ["'none'"],
+      frameAncestors: ["'none'"]
+    }
+  }
 }));
-app.use(cors());
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true }));
 
-// Logging middleware
 app.use((req, res, next) => {
-  logger.info(`${req.method} ${req.path}`, {
+  logger.info(`${req.method} ${req.path.slice(0, 200)}`, {
     ip: req.ip,
-    userAgent: req.get('user-agent')
+    userAgent: (req.get('user-agent') || '').slice(0, 200)
   });
   next();
 });
 
-// Authentication middleware
-const authenticate = (req, res, next) => {
-  const authHeader = req.headers.authorization;
-  const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
+const authenticate = requireToken(config.authToken, (req) => {
+  logger.warn('Unauthorized access attempt', { ip: req.ip });
+});
+const management = [localOnly, authenticate];
 
-  if (!token || token !== config.authToken) {
-    logger.warn('Unauthorized access attempt', { ip: req.ip });
-    return res.status(401).json({
-      success: false,
-      error: 'Unauthorized - Invalid or missing token'
-    });
-  }
+// ============================================
+// Routes reachable through the tunnel
+// ============================================
 
-  next();
+/** Health check, public. Says nothing about the local network. */
+app.get('/health', (req, res) => {
+  res.json({ success: true, status: 'healthy', version, uptime: process.uptime() });
+});
+
+/** Connection test used by ARK Stock. Also checks the token. */
+app.get('/api/health', authenticate, (req, res) => {
+  res.json({ success: true, status: 'healthy', version });
+});
+
+const PRINT_FAILURES = {
+  QUEUE_FULL: [503, 'Print queue is full, try again shortly'],
+  PRINTER_UNAVAILABLE: [502, 'Printer is unreachable, nothing was printed'],
+  INTERRUPTED: [502, 'Printing was interrupted, check the printer before trying again']
 };
 
-// ============================================
-// API Routes
-// ============================================
-
-/**
- * Health check endpoint
- * Public - no authentication required
- */
-app.get('/health', (req, res) => {
-  res.json({
-    success: true,
-    status: 'healthy',
-    version: require('../package.json').version,
-    uptime: process.uptime(),
-    printer: {
-      ip: config.printerIp,
-      port: config.printerPort
-    }
-  });
-});
-
-/**
- * Get auth token - Only for local web UI
- * Public endpoint but only serves real token in non-production
- */
-app.get('/api/auth-token', (req, res) => {
-  // Only expose token to localhost
-  const isLocalhost = req.hostname === 'localhost' || 
-                      req.hostname === '127.0.0.1' || 
-                      req.ip === '::1' || 
-                      req.ip === '127.0.0.1';
-  
-  if (!isLocalhost) {
-    return res.status(403).json({
-      success: false,
-      error: 'This endpoint is only available on localhost'
-    });
+/** Send ZPL to the configured printer and answer the HTTP request. */
+async function printAndRespond(res, zpl, jobId, message) {
+  if (!config.printerIp) {
+    return res.status(503).json({ success: false, error: 'No printer is configured', jobId });
   }
 
-  res.json({
-    success: true,
-    token: config.authToken
-  });
-});
+  const caller = new AbortController();
+  res.on('close', () => { if (!res.writableEnded) caller.abort(); });
+
+  let timer;
+  try {
+    const job = printer.submit(zpl, {
+      ip: config.printerIp,
+      port: config.printerPort,
+      maxRetries: config.maxRetries,
+      retryDelay: config.retryDelay,
+      signal: caller.signal
+    });
+    job.done.then(
+      () => logger.info('Print job completed', { jobId }),
+      (error) => logger.error('Print job failed', { jobId, code: error.code, error: error.message })
+    );
+    const slow = new Promise((resolve) => { timer = setTimeout(resolve, RESPONSE_TIMEOUT, 'slow'); });
+    if (await Promise.race([job.done, slow]) === 'slow') {
+      // The printer is still reading a long batch. An error here would make the caller print it twice.
+      return res.status(202).json({ success: true, message: 'Label is being sent to the printer', jobId });
+    }
+    return res.json({ success: true, message, jobId });
+  } catch (error) {
+    if (error.code === 'CANCELLED') return undefined;
+    const [status, text] = PRINT_FAILURES[error.code] || [500, 'Printing failed'];
+    return res.status(status).json({ success: false, error: text, jobId });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
- * Get server configuration
- * Requires authentication
+ * Print a ZPL label on the configured printer.
+ *
+ * Body: raw ZPL as application/x-zpl (sent by ARK Stock), or JSON
+ * {"zpl": "^XA^FO50,50^A0N,50,50^FDTEST^FS^XZ", "jobId": "optional-job-id"}
  */
-app.get('/api/config', authenticate, (req, res) => {
+app.post(
+  '/api/print',
+  authenticate,
+  express.text({ type: 'application/x-zpl', limit: BODY_LIMIT }),
+  express.json({ limit: BODY_LIMIT }),
+  (req, res, next) => {
+    const body = typeof req.body === 'string' ? { zpl: req.body } : req.body || {};
+    if (typeof body.zpl !== 'string' || !body.zpl) {
+      return res.status(400).json({ success: false, error: 'Missing or invalid ZPL content' });
+    }
+    const jobId = typeof body.jobId === 'string' && /^[\w.:-]{1,100}$/.test(body.jobId) ? body.jobId : randomUUID();
+    logger.info('Print job received', { jobId, zplLength: body.zpl.length });
+    return printAndRespond(res, body.zpl, jobId, 'Label printed successfully').catch(next);
+  }
+);
+
+// ============================================
+// Management, from this computer only
+// ============================================
+
+const printerConfig = () => ({ printerIp: config.printerIp, printerPort: config.printerPort });
+
+app.get('/api/config', management, (req, res) => {
   res.json({
     success: true,
     config: {
-      printerIp: config.printerIp,
-      printerPort: config.printerPort,
+      ...printerConfig(),
       maxRetries: config.maxRetries,
       retryDelay: config.retryDelay,
       logLevel: config.logLevel
@@ -107,268 +145,81 @@ app.get('/api/config', authenticate, (req, res) => {
   });
 });
 
-/**
- * Update server configuration
- * Requires authentication
- */
-app.post('/api/config', authenticate, (req, res) => {
-  const { printerIp, printerPort } = req.body;
+app.post('/api/config', management, express.json({ limit: '10kb' }), (req, res) => {
+  const { printerIp = config.printerIp, printerPort = config.printerPort } = req.body || {};
+  const port = /^\d{1,5}$/.test(printerPort) ? Number(printerPort) : 0;
 
-  if (printerIp) {
-    config.printerIp = printerIp;
-  }
-
-  if (printerPort) {
-    config.printerPort = parseInt(printerPort, 10);
-  }
-
-  // Save to .env file
-  const { envPath } = config;
-  let envContent = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
-
-  function saveSetting(key, value) {
-    const pattern = new RegExp(`^${key}=.*$`, 'gm');
-    const line = `${key}=${value}`;
-    envContent = pattern.test(envContent)
-      ? envContent.replace(pattern, () => line)
-      : envContent + (envContent && !envContent.endsWith('\n') ? '\n' : '') + line + '\n';
-  }
-
-  if (printerIp) saveSetting('PRINTER_IP', printerIp);
-  if (printerPort) saveSetting('PRINTER_PORT', printerPort);
-
-  fs.writeFileSync(envPath, envContent);
-
-  logger.info('Configuration updated', { printerIp, printerPort });
-
-  res.json({
-    success: true,
-    message: 'Configuration updated successfully',
-    config: {
-      printerIp: config.printerIp,
-      printerPort: config.printerPort
-    }
-  });
-});
-
-/**
- * Test printer connection
- * Requires authentication
- */
-app.post('/api/test', authenticate, async (req, res) => {
-  try {
-    const testZpl = '^XA^FO50,50^A0N,50,50^FDTEST PRINT^FS^XZ';
-
-    await printer.print(testZpl, {
-      ip: config.printerIp,
-      port: config.printerPort,
-      timeout: 5000
-    });
-
-    logger.info('Test print successful');
-
-    res.json({
-      success: true,
-      message: 'Test print sent successfully to printer'
-    });
-  } catch (error) {
-    logger.error('Test print failed', { error: error.message });
-
-    res.status(500).json({
-      success: false,
-      error: error.message
-    });
-  }
-});
-
-/**
- * Print ZPL label
- * Requires authentication
- *
- * Body:
- * {
- *   "zpl": "^XA^FO50,50^A0N,50,50^FDTEST^FS^XZ",
- *   "jobId": "optional-job-id",
- *   "metadata": { ... }
- * }
- */
-app.post('/api/print', authenticate, async (req, res) => {
-  const { zpl, jobId = uuidv4(), metadata = {} } = req.body;
-
-  if (!zpl || typeof zpl !== 'string') {
+  if (!isPrivateIpv4(printerIp)) {
     return res.status(400).json({
       success: false,
-      error: 'Missing or invalid ZPL content'
+      error: 'Printer IP must be a private IPv4 address (10.x, 172.16-31.x or 192.168.x)'
     });
   }
-
-  logger.info('Print job received', {
-    jobId,
-    zplLength: zpl.length,
-    metadata
-  });
-
-  try {
-    await printer.print(zpl, {
-      ip: config.printerIp,
-      port: config.printerPort,
-      timeout: 10000,
-      maxRetries: config.maxRetries,
-      retryDelay: config.retryDelay
-    });
-
-    logger.info('Print job completed successfully', { jobId });
-
-    res.json({
-      success: true,
-      message: 'Label printed successfully',
-      jobId
-    });
-  } catch (error) {
-    logger.error('Print job failed', {
-      jobId,
-      error: error.message,
-      stack: error.stack
-    });
-
-    res.status(500).json({
-      success: false,
-      error: `Failed to print label: ${error.message}`,
-      jobId
-    });
+  if (port < 1 || port > 65535) {
+    return res.status(400).json({ success: false, error: 'Printer port must be between 1 and 65535' });
   }
-});
 
-/**
- * Get print queue status
- * Requires authentication
- */
-app.get('/api/queue', authenticate, (req, res) => {
-  res.json({
+  config.saveSettings({ PRINTER_IP: printerIp, PRINTER_PORT: port });
+  config.printerIp = printerIp;
+  config.printerPort = port;
+  logger.info('Configuration updated', printerConfig());
+
+  return res.json({
     success: true,
-    queue: printer.getQueueStatus()
+    message: config.printerSetOutside
+      ? 'Applied until the next restart. To keep it, also change PRINTER_IP and PRINTER_PORT in the Docker .env file.'
+      : 'Configuration saved',
+    config: printerConfig()
   });
 });
 
-/**
- * Scan local network for ZPL printers
- * Requires authentication
- */
-app.get('/api/scan-printers', authenticate, async (req, res) => {
-  const net = require('net');
-  const os = require('os');
+app.post('/api/test', management, (req, res, next) => {
+  printAndRespond(
+    res, '^XA^FO50,50^A0N,50,50^FDTEST PRINT^FS^XZ', randomUUID(), 'Test print sent successfully to printer'
+  ).catch(next);
+});
 
+app.get('/api/queue', management, (req, res) => {
+  res.json({ success: true, queue: printer.getQueueStatus() });
+});
+
+let scanning = false;
+app.get('/api/scan-printers', management, async (req, res) => {
+  if (scanning) {
+    return res.status(409).json({ success: false, error: 'A scan is already running' });
+  }
+  scanning = true;
   try {
-    logger.info('Starting network scan for ZPL printers');
-    
-    // Get local IP address
-    const interfaces = os.networkInterfaces();
-    let localIP = '';
-    
-    for (const interfaceName in interfaces) {
-      const addresses = interfaces[interfaceName];
-      for (const addr of addresses) {
-        if (addr.family === 'IPv4' && !addr.internal) {
-          localIP = addr.address;
-          break;
-        }
-      }
-      if (localIP) break;
-    }
-    
-    if (!localIP) {
-      return res.status(500).json({ 
-        success: false, 
-        error: 'Unable to determine local IP address' 
-      });
-    }
-    
-    // Calculate network (e.g., 192.168.1.0/24)
-    const ipParts = localIP.split('.');
-    const network = `${ipParts[0]}.${ipParts[1]}.${ipParts[2]}`;
-    
-    logger.info(`Scanning network ${network}.0/24`);
-    
-    const printers = [];
-    const promises = [];
-    
-    // Scan all 254 possible IP addresses
-    for (let i = 1; i <= 254; i++) {
-      const testIP = `${network}.${i}`;
-      
-      const promise = new Promise((resolve) => {
-        const client = new net.Socket();
-        client.setTimeout(800); // 800ms timeout per IP
-        
-        client.connect(9100, testIP, () => {
-          logger.debug(`Found printer at ${testIP}:9100`);
-          client.destroy();
-          printers.push({
-            ip: testIP,
-            port: 9100,
-            status: 'available'
-          });
-          resolve();
-        });
-        
-        client.on('error', () => {
-          client.destroy();
-          resolve();
-        });
-        
-        client.on('timeout', () => {
-          client.destroy();
-          resolve();
-        });
-      });
-      
-      promises.push(promise);
-    }
-    
-    await Promise.all(promises);
-    
-    logger.info(`Network scan completed. Found ${printers.length} printer(s)`);
-    
-    res.json({ 
-      success: true, 
-      printers,
-      localNetwork: `${network}.0/24`,
-      scannedIPs: 254
-    });
-    
+    const result = await scanPrinters();
+    logger.info(`Network scan completed. Found ${result.printers.length} printer(s)`);
+    return res.json({ success: true, ...result });
   } catch (error) {
-    logger.error('Network scan error', { error: error.message });
-    res.status(500).json({ 
-      success: false, 
-      error: error.message 
-    });
+    logger.error('Network scan failed', { error: error.message });
+    return res.status(500).json({ success: false, error: 'Network scan failed' });
+  } finally {
+    scanning = false;
   }
 });
 
-// ============================================
-// Web UI - Serve static files
-// ============================================
-
-app.use(express.static(path.join(__dirname, 'web-ui')));
-
-app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, 'web-ui', 'index.html'));
-});
+app.use(localOnly, express.static(path.join(__dirname, 'web-ui')));
 
 // ============================================
 // Error handling
 // ============================================
 
-app.use((err, req, res, next) => {
-  logger.error('Unhandled error', {
-    error: err.message,
-    stack: err.stack,
-    path: req.path
-  });
+app.use((req, res) => {
+  res.status(404).json({ success: false, error: 'Not found' });
+});
 
-  res.status(500).json({
+app.use((err, req, res, next) => {
+  const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+  // Parser messages can quote the body, so only their type is logged.
+  if (status === 500) logger.error('Unhandled error', { error: err.message, stack: err.stack });
+  else logger.warn('Invalid request', { status, type: err.type });
+  if (res.headersSent) return res.end();
+  return res.status(status).json({
     success: false,
-    error: 'Internal server error'
+    error: status === 413 ? 'Request is too large' : status === 500 ? 'Internal server error' : 'Invalid request'
   });
 });
 
@@ -376,46 +227,29 @@ app.use((err, req, res, next) => {
 // Start server
 // ============================================
 
-const PORT = config.port;
-const HOST = config.host;
-
-app.listen(PORT, HOST, () => {
-  logger.info(`ARK Print Server started`, {
-    port: PORT,
-    host: HOST,
-    printer: `${config.printerIp}:${config.printerPort}`,
-    authToken: config.authToken ? '✓ Configured' : '✗ Missing'
-  });
+const server = app.listen(config.port, config.host, () => {
+  logger.info('ARK Print Server started', { version, port: config.port, host: config.host });
 
   console.log('');
-  console.log('╔════════════════════════════════════════════════════════╗');
-  console.log('║                                                        ║');
-  console.log('║           🖨️  ARK Print Server Running  🖨️             ║');
-  console.log('║                                                        ║');
-  console.log('╚════════════════════════════════════════════════════════╝');
-  console.log('');
-  console.log(`  📍 Web UI:        http://localhost:${PORT}`);
-  console.log(`  🔌 API Endpoint:  http://localhost:${PORT}/api/print`);
-  console.log(`  🖨️  Printer:       ${config.printerIp}:${config.printerPort}`);
-  console.log(`  🔐 Auth Token:    ${config.authToken ? '✓ Configured' : '✗ Not configured'}`);
+  console.log(`  🖨️  ARK Print Server ${version}`);
+  console.log(`  📍 Web UI:   http://localhost:${config.port}`);
+  console.log(`  🖨️  Printer:  ${config.printerIp ? `${config.printerIp}:${config.printerPort}` : 'not configured'}`);
+  console.log(`  🔐 Token:    AUTH_TOKEN in ${config.envPath}, or in the container environment`);
   console.log('');
   console.log('  Press Ctrl+C to stop the server');
   console.log('');
-
-  if (!config.authToken || config.authToken === 'your-secure-token-here') {
-    console.log('⚠️  WARNING: No secure auth token configured!');
-    console.log('   Please set AUTH_TOKEN in your .env file');
-    console.log('');
-  }
+});
+server.requestTimeout = 30000;
+server.on('error', (error) => {
+  console.error(`Unable to start: ${error.message}`);
+  process.exit(1);
 });
 
-// Graceful shutdown
-process.on('SIGTERM', () => {
-  logger.info('SIGTERM received, shutting down gracefully');
-  process.exit(0);
-});
-
-process.on('SIGINT', () => {
-  logger.info('SIGINT received, shutting down gracefully');
-  process.exit(0);
-});
+// Let the current label finish before stopping.
+function shutdown(signal) {
+  logger.info(`${signal} received, shutting down`);
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 8000).unref();
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

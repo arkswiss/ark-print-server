@@ -30,6 +30,10 @@
       overflow: hidden;
     }
 
+    [hidden] {
+      display: none !important;
+    }
+
     .header {
       background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
       color: white;
@@ -280,26 +284,6 @@
       font-size: 12px;
       border-top: 1px solid #e0e0e0;
     }
-
-    .copy-btn {
-      background: #667eea;
-      color: white;
-      border: none;
-      padding: 4px 12px;
-      border-radius: 4px;
-      cursor: pointer;
-      font-size: 12px;
-      margin-left: 8px;
-      transition: background 0.3s;
-    }
-
-    .copy-btn:hover {
-      background: #5568d3;
-    }
-
-    .copy-btn.copied {
-      background: #28a745;
-    }
   </style>
 </head>
 <body>
@@ -315,7 +299,7 @@
 
       <!-- Server Status -->
       <div class="status-card" id="statusCard">
-        <h3 style="margin-bottom: 12px;">🟢 Server Status</h3>
+        <h3 style="margin-bottom: 12px;">Server Status</h3>
         <div class="status-item">
           <span class="status-label">Status</span>
           <span class="status-value" id="serverStatus">Loading...</span>
@@ -328,377 +312,82 @@
           <span class="status-label">Uptime</span>
           <span class="status-value" id="serverUptime">-</span>
         </div>
-        <div class="status-item">
-          <span class="status-label">Printer IP</span>
-          <span class="status-value" id="printerIp">-</span>
-        </div>
-        <div class="status-item">
-          <span class="status-label">Printer Port</span>
-          <span class="status-value" id="printerPort">-</span>
-        </div>
       </div>
 
-      <!-- Auth Token Section -->
-      <div class="form-section">
+      <!-- Token -->
+      <div class="form-section" id="login">
         <h3>🔐 Authentication Token</h3>
-        <div class="form-group">
-          <label class="form-label">Your secure token (copy this to ARK Stock)</label>
-          <div style="display: flex; align-items: center;">
-            <input type="text" class="form-input" id="authToken" readonly value="Loading...">
-            <button class="copy-btn" id="copyTokenBtn" onclick="copyToken()">Copy</button>
-          </div>
-          <p class="form-help">⚠️ Keep this token secret! It's required to authenticate with ARK Stock.</p>
-        </div>
-      </div>
-
-      <!-- Printer Configuration -->
-      <div class="form-section">
-        <h3>⚙️ Printer Configuration</h3>
-        <form id="configForm">
+        <form id="loginForm">
           <div class="form-group">
-            <label class="form-label" for="printerIpInput">Printer IP Address</label>
-            <input
-              type="text"
-              class="form-input"
-              id="printerIpInput"
-              placeholder="10.1.55.150"
-              pattern="^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$"
-              required
-            >
-            <p class="form-help">The local IP address of your ZPL printer</p>
+            <label class="form-label" for="authToken">Token</label>
+            <input type="password" class="form-input" id="authToken" autocomplete="off" required>
+            <p class="form-help">Copy the AUTH_TOKEN value from the server's .env file. ARK Stock uses the same token.</p>
           </div>
-
-          <div class="form-group">
-            <label class="form-label" for="printerPortInput">Printer Port</label>
-            <input
-              type="number"
-              class="form-input"
-              id="printerPortInput"
-              placeholder="9100"
-              min="1"
-              max="65535"
-              required
-            >
-            <p class="form-help">Default ZPL port is 9100</p>
-          </div>
-
-          <div class="btn-group">
-            <button type="submit" class="btn btn-primary" id="saveBtn">
-              <span>💾 Save Configuration</span>
-            </button>
-            <button type="button" class="btn btn-success" id="testBtn" onclick="testPrinter()">
-              <span>🧪 Test Print</span>
-            </button>
-          </div>
+          <button type="submit" class="btn btn-primary">Open Settings</button>
         </form>
       </div>
 
-      <!-- Network Scanner -->
-      <div class="form-section">
-        <h3>🔍 Network Scanner</h3>
-        <p class="form-help" style="margin-bottom: 16px;">
-          Scan your local network to automatically find ZPL printers. This may take 30-60 seconds.
-        </p>
-        
-        <button type="button" class="btn btn-secondary" id="scanBtn" onclick="scanNetwork()">
-          <span>🔍 Scan Network for Printers</span>
-        </button>
-        
-        <div id="scanResults" style="margin-top: 20px;"></div>
+      <div id="management" hidden>
+        <!-- Printer Configuration -->
+        <div class="form-section">
+          <h3>⚙️ Printer Configuration</h3>
+          <div class="status-item" style="margin-bottom: 16px;">
+            <span class="status-label">Current printer</span>
+            <span class="status-value" id="printerAddress">-</span>
+          </div>
+          <form id="configForm">
+            <div class="form-group">
+              <label class="form-label" for="printerIpInput">Printer IP Address</label>
+              <input
+                type="text"
+                class="form-input"
+                id="printerIpInput"
+                placeholder="192.168.1.50"
+                pattern="((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)[.]){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)"
+                title="IPv4 address, for example 192.168.1.50"
+                required
+              >
+              <p class="form-help">The local IP address of your ZPL printer</p>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="printerPortInput">Printer Port</label>
+              <input
+                type="number"
+                class="form-input"
+                id="printerPortInput"
+                placeholder="9100"
+                min="1"
+                max="65535"
+                required
+              >
+              <p class="form-help">Default ZPL port is 9100</p>
+            </div>
+
+            <div class="btn-group">
+              <button type="submit" class="btn btn-primary" id="saveBtn">💾 Save Configuration</button>
+              <button type="button" class="btn btn-success" id="testBtn">🧪 Test Print</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Network Scanner -->
+        <div class="form-section">
+          <h3>🔍 Network Scanner</h3>
+          <p class="form-help" style="margin-bottom: 16px;">
+            Look for ZPL printers on this computer's network.
+          </p>
+          <button type="button" class="btn btn-secondary" id="scanBtn">🔍 Scan Network for Printers</button>
+          <div id="scanResults" style="margin-top: 20px;"></div>
+        </div>
       </div>
     </div>
 
     <div class="footer">
-      <p>ARK Print Server v1.0.0 | © 2025 ARK Swiss</p>
       <p>For support, visit <strong>ark.swiss</strong></p>
     </div>
   </div>
 
-  <script>
-    let authToken = '';
-
-    // Load server status
-    async function loadStatus() {
-      try {
-        const response = await fetch('/health');
-        const data = await response.json();
-
-        if (data.success) {
-          document.getElementById('serverStatus').textContent = data.status;
-          document.getElementById('serverVersion').textContent = data.version;
-          document.getElementById('serverUptime').textContent = formatUptime(data.uptime);
-          document.getElementById('printerIp').textContent = data.printer.ip;
-          document.getElementById('printerPort').textContent = data.printer.port;
-
-          // Update form inputs
-          document.getElementById('printerIpInput').value = data.printer.ip;
-          document.getElementById('printerPortInput').value = data.printer.port;
-        }
-      } catch (error) {
-        showAlert('Failed to load server status', 'error');
-        document.getElementById('statusCard').classList.add('error');
-      }
-    }
-
-    // Load auth token from server
-    async function loadAuthToken() {
-      try {
-        const response = await fetch('/api/auth-token');
-        const data = await response.json();
-        
-        if (data.success && data.token) {
-          authToken = data.token;
-          document.getElementById('authToken').value = data.token;
-        } else {
-          // Fallback to localStorage for backwards compatibility
-          let token = localStorage.getItem('ark_print_server_token');
-          if (!token) {
-            token = generateToken();
-            localStorage.setItem('ark_print_server_token', token);
-          }
-          authToken = token;
-          document.getElementById('authToken').value = token;
-          
-          showAlert('⚠️ Using generated token. Configure AUTH_TOKEN in .env file!', 'info');
-        }
-      } catch (error) {
-        showAlert('Failed to load auth token', 'error');
-      }
-    }
-
-    // Generate secure token
-    function generateToken() {
-      const array = new Uint8Array(32);
-      crypto.getRandomValues(array);
-      return Array.from(array, byte => byte.toString(16).padStart(2, '0')).join('');
-    }
-
-    // Copy token to clipboard
-    async function copyToken() {
-      const tokenInput = document.getElementById('authToken');
-      const copyBtn = document.getElementById('copyTokenBtn');
-
-      try {
-        await navigator.clipboard.writeText(tokenInput.value);
-        copyBtn.textContent = 'Copied!';
-        copyBtn.classList.add('copied');
-
-        setTimeout(() => {
-          copyBtn.textContent = 'Copy';
-          copyBtn.classList.remove('copied');
-        }, 2000);
-
-        showAlert('Token copied to clipboard!', 'success');
-      } catch (error) {
-        showAlert('Failed to copy token', 'error');
-      }
-    }
-
-    // Test printer connection
-    async function testPrinter() {
-      const testBtn = document.getElementById('testBtn');
-      testBtn.disabled = true;
-      testBtn.innerHTML = '<div class="spinner"></div> <span>Testing...</span>';
-
-      try {
-        const response = await fetch('/api/test', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${authToken}`,
-            'Content-Type': 'application/json'
-          }
-        });
-
-        const data = await response.json();
-
-        if (data.success) {
-          showAlert('Test print sent successfully! Check your printer.', 'success');
-        } else {
-          showAlert(`Test failed: ${data.error}`, 'error');
-        }
-      } catch (error) {
-        showAlert(`Test failed: ${error.message}`, 'error');
-      } finally {
-        testBtn.disabled = false;
-        testBtn.innerHTML = '<span>🧪 Test Print</span>';
-      }
-    }
-
-    // Save configuration
-    document.getElementById('configForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-
-      const saveBtn = document.getElementById('saveBtn');
-      saveBtn.disabled = true;
-      saveBtn.innerHTML = '<div class="spinner"></div> <span>Saving...</span>';
-
-      const printerIp = document.getElementById('printerIpInput').value;
-      const printerPort = parseInt(document.getElementById('printerPortInput').value, 10);
-
-      try {
-        const response = await fetch('/api/config', {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${authToken}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            printerIp,
-            printerPort
-          })
-        });
-
-        const data = await response.json();
-
-        if (data.success) {
-          showAlert('Configuration saved successfully!', 'success');
-          loadStatus(); // Reload status
-        } else {
-          showAlert(`Save failed: ${data.error}`, 'error');
-        }
-      } catch (error) {
-        showAlert(`Save failed: ${error.message}`, 'error');
-      } finally {
-        saveBtn.disabled = false;
-        saveBtn.innerHTML = '<span>💾 Save Configuration</span>';
-      }
-    });
-
-    // Show alert message
-    function showAlert(message, type) {
-      const alert = document.getElementById('alert');
-      alert.className = `alert alert-${type} show`;
-      alert.textContent = message;
-
-      setTimeout(() => {
-        alert.classList.remove('show');
-      }, 5000);
-    }
-
-    // Format uptime
-    function formatUptime(seconds) {
-      const days = Math.floor(seconds / 86400);
-      const hours = Math.floor((seconds % 86400) / 3600);
-      const minutes = Math.floor((seconds % 3600) / 60);
-      const secs = Math.floor(seconds % 60);
-
-      const parts = [];
-      if (days > 0) parts.push(`${days}d`);
-      if (hours > 0) parts.push(`${hours}h`);
-      if (minutes > 0) parts.push(`${minutes}m`);
-      if (secs > 0 || parts.length === 0) parts.push(`${secs}s`);
-
-      return parts.join(' ');
-    }
-
-    // Scan network for printers
-    async function scanNetwork() {
-      const scanBtn = document.getElementById('scanBtn');
-      const resultsDiv = document.getElementById('scanResults');
-      
-      scanBtn.disabled = true;
-      scanBtn.innerHTML = '<div class="spinner"></div> <span>Scanning network... (this may take up to 60 seconds)</span>';
-      
-      resultsDiv.innerHTML = `
-        <div class="status-card warning">
-          <p>⏳ Scanning your local network for ZPL printers...</p>
-          <p style="font-size: 12px; margin-top: 8px;">Please wait, testing 254 IP addresses.</p>
-        </div>
-      `;
-      
-      try {
-        const response = await fetch('/api/scan-printers', {
-          method: 'GET',
-          headers: {
-            'Authorization': `Bearer ${authToken}`
-          }
-        });
-        
-        const data = await response.json();
-        
-        if (data.success) {
-          if (data.printers && data.printers.length > 0) {
-            let html = '<div class="status-card">';
-            html += `<h4 style="margin-bottom: 16px;">✅ Found ${data.printers.length} printer(s) on network ${data.localNetwork}</h4>`;
-            html += '<div style="display: flex; flex-direction: column; gap: 12px;">';
-            
-            data.printers.forEach(printer => {
-              html += `
-                <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px; background: white; border-radius: 8px; border: 2px solid #e0e0e0;">
-                  <div>
-                    <div style="font-family: 'Courier New', monospace; font-weight: bold; font-size: 16px;">${printer.ip}:${printer.port}</div>
-                    <div style="font-size: 12px; color: #6c757d; margin-top: 4px;">Status: ${printer.status}</div>
-                  </div>
-                  <button class="btn btn-primary" onclick="usePrinter('${printer.ip}', ${printer.port})" style="padding: 8px 16px;">
-                    📌 Use This Printer
-                  </button>
-                </div>
-              `;
-            });
-            
-            html += '</div></div>';
-            resultsDiv.innerHTML = html;
-            showAlert(`Found ${data.printers.length} printer(s)!`, 'success');
-          } else {
-            resultsDiv.innerHTML = `
-              <div class="status-card warning">
-                <h4>⚠️ No printers found</h4>
-                <p style="margin-top: 8px;">Scanned ${data.scannedIPs} IPs on network ${data.localNetwork}</p>
-                <p style="margin-top: 8px; font-size: 12px;">Make sure your ZPL printer is:</p>
-                <ul style="margin-left: 20px; margin-top: 8px; font-size: 12px;">
-                  <li>Powered on and connected to the network</li>
-                  <li>On the same network as this server</li>
-                  <li>Listening on port 9100</li>
-                </ul>
-              </div>
-            `;
-            showAlert('No printers found on the network', 'info');
-          }
-        } else {
-          resultsDiv.innerHTML = `
-            <div class="status-card error">
-              <h4>❌ Scan failed</h4>
-              <p style="margin-top: 8px;">${data.error}</p>
-            </div>
-          `;
-          showAlert(`Scan failed: ${data.error}`, 'error');
-        }
-      } catch (error) {
-        resultsDiv.innerHTML = `
-          <div class="status-card error">
-            <h4>❌ Scan failed</h4>
-            <p style="margin-top: 8px;">${error.message}</p>
-          </div>
-        `;
-        showAlert(`Scan failed: ${error.message}`, 'error');
-      } finally {
-        scanBtn.disabled = false;
-        scanBtn.innerHTML = '<span>🔍 Scan Network for Printers</span>';
-      }
-    }
-
-    // Use selected printer
-    function usePrinter(ip, port) {
-      // Update form inputs
-      document.getElementById('printerIpInput').value = ip;
-      document.getElementById('printerPortInput').value = port;
-      
-      // Update status display
-      document.getElementById('printerIp').textContent = ip;
-      document.getElementById('printerPort').textContent = port;
-      
-      showAlert(`Printer selected: ${ip}:${port}. Click "Save Configuration" to apply.`, 'success');
-      
-      // Scroll to form
-      document.getElementById('configForm').scrollIntoView({ behavior: 'smooth' });
-    }
-
-    // Initialize
-    loadStatus();
-    loadAuthToken();
-
-    // Refresh status every 30 seconds
-    setInterval(loadStatus, 30000);
-  </script>
+  <script src="/app.js" defer></script>
 </body>
 </html>

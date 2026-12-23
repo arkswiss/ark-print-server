@@ -1,205 +1,128 @@
 const net = require('net');
+const { setTimeout: delay } = require('timers/promises');
 const logger = require('./logger');
 
-// Print queue for managing print jobs
-const printQueue = {
-  pending: [],
-  processing: null,
-  completed: [],
-  failed: []
-};
+const MAX_WAITING = 20;
+const CONNECT_TIMEOUT = 3000;
+const IDLE_TIMEOUT = 10000;
+const CLOSE_GRACE = 500;
 
-/**
- * Print ZPL content to printer
- *
- * @param {string} zpl - ZPL content to print
- * @param {object} options - Print options
- * @param {string} options.ip - Printer IP address
- * @param {number} options.port - Printer port
- * @param {number} options.timeout - Connection timeout in ms
- * @param {number} options.maxRetries - Maximum number of retries
- * @param {number} options.retryDelay - Delay between retries in ms
- * @returns {Promise<void>}
- */
-async function print(zpl, options = {}) {
-  const {
-    ip,
-    port = 9100,
-    timeout = 10000,
-    maxRetries = 3,
-    retryDelay = 2000
-  } = options;
-
-  if (!ip) {
-    throw new Error('Printer IP address is required');
+class PrintError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
   }
-
-  if (!zpl || typeof zpl !== 'string') {
-    throw new Error('Invalid ZPL content');
-  }
-
-  let lastError;
-  let attempt = 0;
-
-  while (attempt < maxRetries) {
-    attempt++;
-
-    try {
-      logger.info(`Attempting to print (attempt ${attempt}/${maxRetries})`, {
-        ip,
-        port,
-        zplLength: zpl.length
-      });
-
-      await sendToPrinter(zpl, ip, port, timeout);
-
-      logger.info('Print successful', { ip, port, attempt });
-      return; // Success!
-
-    } catch (error) {
-      lastError = error;
-      logger.warn(`Print attempt ${attempt} failed`, {
-        ip,
-        port,
-        error: error.message,
-        willRetry: attempt < maxRetries
-      });
-
-      if (attempt < maxRetries) {
-        // Wait before retrying
-        await new Promise(resolve => setTimeout(resolve, retryDelay));
-      }
-    }
-  }
-
-  // All attempts failed
-  throw new Error(
-    `Failed to print after ${maxRetries} attempts: ${lastError.message}`
-  );
 }
 
+// ZPL printers accept one connection at a time, so jobs go through one after the other.
+let tail = Promise.resolve();
+const stats = { pending: 0, processing: 0, completed: 0, failed: 0 };
+
 /**
- * Send ZPL data to printer via TCP
+ * Queue a label.
  *
- * @param {string} zpl - ZPL content
- * @param {string} ip - Printer IP
- * @param {number} port - Printer port
- * @param {number} timeout - Timeout in ms
- * @returns {Promise<void>}
+ * The job must start reaching the printer within startTimeout, otherwise it is dropped:
+ * a caller told about a failure must not see the label come out later. For the same reason,
+ * only connection failures are retried. Once data has been sent, part of the label may exist.
+ *
+ * @returns {{done: Promise<void>, isSending: function(): boolean}}
  */
-function sendToPrinter(zpl, ip, port, timeout) {
+function submit(zpl, options) {
+  const { ip, port, maxRetries = 3, retryDelay = 2000, startTimeout = 8000, signal } = options;
+  if (stats.pending >= MAX_WAITING) {
+    throw new PrintError('QUEUE_FULL', 'Print queue is full');
+  }
+
+  const cancel = new AbortController();
+  const job = { zpl, ip, port, maxRetries, retryDelay, signal: cancel.signal, sending: false };
+  const deadline = setTimeout(() => {
+    cancel.abort(new PrintError('PRINTER_UNAVAILABLE', 'Printer did not become available in time'));
+  }, startTimeout);
+  const onCallerGone = () => cancel.abort(new PrintError('CANCELLED', 'Caller disconnected'));
+  if (signal) signal.addEventListener('abort', onCallerGone, { once: true });
+
+  stats.pending++;
+  const done = new Promise((resolve, reject) => {
+    cancel.signal.addEventListener('abort', () => {
+      if (job.sending) return;
+      job.zpl = null; // Free the label now, even if the queue is still busy.
+      reject(cancel.signal.reason);
+    }, { once: true });
+    tail = tail.then(() => run(job)).then(resolve, reject);
+  }).then(
+    () => { stats.completed++; },
+    (error) => { stats.failed++; throw error; }
+  ).finally(() => {
+    clearTimeout(deadline);
+    if (signal) signal.removeEventListener('abort', onCallerGone);
+    if (!job.started) stats.pending--;
+  });
+
+  return { done, isSending: () => job.sending };
+}
+
+async function run(job) {
+  if (job.signal.aborted) return;
+  job.started = true;
+  stats.pending--;
+  stats.processing = 1;
+  try {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await send(job);
+      } catch (error) {
+        logger.warn('Print attempt failed', {
+          attempt, ip: job.ip, port: job.port, error: error.message
+        });
+        if (job.sending || job.signal.aborted || attempt >= job.maxRetries) throw error;
+        await delay(job.retryDelay, undefined, { signal: job.signal });
+      }
+    }
+  } finally {
+    stats.processing = 0;
+    job.zpl = null;
+  }
+}
+
+function send(job) {
   return new Promise((resolve, reject) => {
-    const client = new net.Socket();
-    let isResolved = false;
+    let sent = false;
+    const socket = net.connect({ host: job.ip, port: job.port });
+    const fail = (code, message) => socket.destroy(new PrintError(code, message));
 
-    // Set timeout
-    client.setTimeout(timeout);
+    const connectTimer = setTimeout(
+      () => fail('PRINTER_UNAVAILABLE', 'Connection timeout'), CONNECT_TIMEOUT
+    );
+    const onAbort = () => { if (!job.sending) socket.destroy(job.signal.reason); };
+    job.signal.addEventListener('abort', onAbort, { once: true });
 
-    // Connection successful
-    client.connect(port, ip, () => {
-      logger.debug('Connected to printer', { ip, port });
-
-      // Send ZPL data
-      client.write(zpl, 'utf8', (err) => {
-        if (err) {
-          if (!isResolved) {
-            isResolved = true;
-            client.destroy();
-            reject(new Error(`Failed to write to printer: ${err.message}`));
-          }
-        } else {
-          logger.debug('ZPL data sent to printer', { ip, port });
-          // Don't close immediately, wait for confirmation or timeout
-        }
-      });
+    socket.on('connect', () => {
+      clearTimeout(connectTimer);
+      job.sending = true;
+      socket.setTimeout(IDLE_TIMEOUT);
+      socket.end(job.zpl, 'utf8');
     });
-
-    // Data received from printer (optional, some printers send confirmation)
-    client.on('data', (data) => {
-      logger.debug('Received data from printer', {
-        ip,
-        port,
-        data: data.toString()
-      });
+    // Read and ignore printer replies: unread data would reset the connection on close.
+    socket.resume();
+    socket.on('finish', () => {
+      sent = true;
+      setTimeout(() => socket.destroy(), CLOSE_GRACE);
     });
-
-    // Connection closed
-    client.on('close', () => {
-      logger.debug('Connection closed', { ip, port });
-      if (!isResolved) {
-        isResolved = true;
-        resolve();
-      }
+    socket.on('timeout', () => { if (!sent) fail('INTERRUPTED', 'Printer stopped reading'); });
+    socket.on('error', (error) => {
+      reject(error instanceof PrintError
+        ? error
+        : new PrintError(job.sending ? 'INTERRUPTED' : 'PRINTER_UNAVAILABLE', error.message));
     });
-
-    // Connection ended
-    client.on('end', () => {
-      logger.debug('Connection ended', { ip, port });
-      if (!isResolved) {
-        isResolved = true;
-        resolve();
-      }
+    socket.on('close', () => {
+      clearTimeout(connectTimer);
+      job.signal.removeEventListener('abort', onAbort);
+      if (sent) resolve();
+      else reject(new PrintError('INTERRUPTED', 'Printer closed the connection early'));
     });
-
-    // Timeout
-    client.on('timeout', () => {
-      logger.warn('Connection timeout', { ip, port, timeout });
-      if (!isResolved) {
-        isResolved = true;
-        client.destroy();
-        reject(new Error(`Connection timeout after ${timeout}ms`));
-      }
-    });
-
-    // Error
-    client.on('error', (err) => {
-      logger.error('Printer connection error', {
-        ip,
-        port,
-        error: err.message
-      });
-
-      if (!isResolved) {
-        isResolved = true;
-        client.destroy();
-        reject(new Error(`Printer connection error: ${err.message}`));
-      }
-    });
-
-    // After sending, wait a bit then close
-    setTimeout(() => {
-      if (!isResolved) {
-        client.end();
-        // Give it another moment to close gracefully
-        setTimeout(() => {
-          if (!isResolved) {
-            isResolved = true;
-            client.destroy();
-            resolve();
-          }
-        }, 500);
-      }
-    }, 1000);
   });
 }
 
-/**
- * Get queue status
- *
- * @returns {object} Queue status
- */
-function getQueueStatus() {
-  return {
-    pending: printQueue.pending.length,
-    processing: printQueue.processing ? 1 : 0,
-    completed: printQueue.completed.length,
-    failed: printQueue.failed.length,
-    recentCompleted: printQueue.completed.slice(-10),
-    recentFailed: printQueue.failed.slice(-10)
-  };
-}
+const getQueueStatus = () => ({ ...stats });
 
-module.exports = {
-  print,
-  getQueueStatus
-};
+module.exports = { PrintError, submit, getQueueStatus };

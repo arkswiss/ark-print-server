@@ -1,197 +1,112 @@
 #!/bin/bash
 
 # ============================================
-# Script d'installation ARK Print Server
+# Installation et mise à jour d'ARK Print Server
 # ============================================
 
-set -e
+set -euo pipefail
 
-echo "╔════════════════════════════════════════════════════════╗"
-echo "║                                                        ║"
-echo "║       🖨️  Installation ARK Print Server  🖨️            ║"
-echo "║                                                        ║"
-echo "╚════════════════════════════════════════════════════════╝"
-echo ""
+# Le fichier .env contient le token : lecture réservée à l'utilisateur qui installe.
+umask 077
 
-# Couleurs
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+SOURCE_URL="${ARK_PRINT_SOURCE_URL:-https://raw.githubusercontent.com/arkswiss/ark-print-server/main}"
+INSTALL_DIR="${ARK_PRINT_INSTALL_DIR:-${HOME}/ark-print-server}"
 
-# Fonction pour afficher les messages
-info() {
-    echo -e "${BLUE}ℹ️  $1${NC}"
+info() { echo "ℹ️  $1"; }
+success() { echo "✅ $1"; }
+error() { echo "❌ $1" >&2; exit 1; }
+
+is_private_ip() {
+    local o='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+    [[ "$1" =~ ^(10\.$o|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.$o\.$o$ ]]
 }
 
-success() {
-    echo -e "${GREEN}✅ $1${NC}"
+is_port() {
+    [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ]
 }
 
-warning() {
-    echo -e "${YELLOW}⚠️  $1${NC}"
-}
-
-error() {
-    echo -e "${RED}❌ $1${NC}"
-    exit 1
-}
-
-# Vérifier Docker
-info "Vérification de Docker..."
-if ! command -v docker &> /dev/null; then
-    error "Docker n'est pas installé. Veuillez l'installer depuis https://docs.docker.com/get-docker/"
-fi
-success "Docker est installé"
-
-# Vérifier Docker Compose
-info "Vérification de Docker Compose..."
-if ! docker compose version &> /dev/null; then
-    error "Docker Compose n'est pas installé ou n'est pas à jour."
-fi
-success "Docker Compose est installé"
-
-# Créer le répertoire d'installation
-INSTALL_DIR="${HOME}/ark-print-server"
-info "Création du répertoire d'installation: ${INSTALL_DIR}"
-mkdir -p "${INSTALL_DIR}"
-cd "${INSTALL_DIR}"
-
-# Télécharger les fichiers nécessaires
-info "Téléchargement des fichiers de configuration..."
-
-# docker-compose.yml
-curl -sSL https://raw.githubusercontent.com/schmidmatthieu/ark-print-server/main/docker-compose.yml -o docker-compose.yml
-success "docker-compose.yml téléchargé"
-
-# .env.example
-curl -sSL https://raw.githubusercontent.com/schmidmatthieu/ark-print-server/main/.env.example -o .env.example
-success ".env.example téléchargé"
-
-# Créer le répertoire logs
-mkdir -p logs
-
-# Configuration interactive
-echo ""
-echo "╔════════════════════════════════════════════════════════╗"
-echo "║                 Configuration                          ║"
-echo "╚════════════════════════════════════════════════════════╝"
-echo ""
-
-# Détecter si on est en mode interactif
-if [ -t 0 ]; then
-    # Mode interactif - demander les paramètres
-    read -p "Adresse IP de votre imprimante ZPL (par défaut: 10.1.55.150): " PRINTER_IP
-    PRINTER_IP=${PRINTER_IP:-10.1.55.150}
-
-    read -p "Port de l'imprimante (par défaut: 9100): " PRINTER_PORT
-    PRINTER_PORT=${PRINTER_PORT:-9100}
-else
-    # Mode non-interactif - utiliser valeurs par défaut
-    PRINTER_IP=${PRINTER_IP:-10.1.55.150}
-    PRINTER_PORT=${PRINTER_PORT:-9100}
-    info "Configuration par défaut: IP=${PRINTER_IP}, Port=${PRINTER_PORT}"
-fi
-
-# Générer un token sécurisé
-info "Génération d'un token de sécurité..."
-if command -v openssl &> /dev/null; then
-    AUTH_TOKEN=$(openssl rand -hex 32)
-    success "Token généré avec succès"
-else
-    warning "OpenSSL non trouvé. Veuillez générer un token manuellement."
-    read -p "Entrez un token sécurisé (ou laissez vide pour en générer un simple): " AUTH_TOKEN
-    if [ -z "$AUTH_TOKEN" ]; then
-        AUTH_TOKEN=$(cat /dev/urandom | LC_ALL=C tr -dc 'a-zA-Z0-9' | fold -w 64 | head -n 1)
+# Avec « curl | bash », l'entrée standard est le script : les réponses viennent du terminal.
+ask() {
+    local answer=""
+    if { exec 3</dev/tty; } 2>/dev/null; then
+        printf '%s' "$1" >/dev/tty
+        read -r answer <&3 || true
+        exec 3<&-
     fi
-fi
+    printf '%s' "$answer"
+}
 
-# Créer le fichier .env
-cat > .env <<EOF
+create_env() {
+    local printer_ip="${PRINTER_IP:-}" printer_port="${PRINTER_PORT:-9100}" token
+    if [ -z "$printer_ip" ]; then
+        printer_ip="$(ask "Adresse IP de votre imprimante ZPL (exemple 192.168.1.50) : ")"
+    fi
+    is_private_ip "$printer_ip" || error "Adresse d'imprimante absente ou invalide. Relancez avec PRINTER_IP=192.168.x.x"
+    is_port "$printer_port" || error "Port d'imprimante invalide."
+
+    token="$(openssl rand -hex 32 2>/dev/null || od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+    [ "${#token}" -eq 64 ] || error "Impossible de créer un token."
+
+    cat > .env <<EOF
 # Configuration ARK Print Server
-PRINTER_IP=${PRINTER_IP}
-PRINTER_PORT=${PRINTER_PORT}
-AUTH_TOKEN=${AUTH_TOKEN}
+PRINTER_IP=${printer_ip}
+PRINTER_PORT=${printer_port}
+AUTH_TOKEN=${token}
+BIND_ADDRESS=127.0.0.1
 PORT=8099
-HOST=0.0.0.0
 LOG_LEVEL=info
 MAX_RETRIES=3
 RETRY_DELAY_MS=2000
 EOF
+    success "Fichier .env créé"
+    echo ""
+    echo "🔐 Token à copier dans ARK Stock (il reste aussi dans ${INSTALL_DIR}/.env) :"
+    echo ""
+    echo "${token}"
+    echo ""
+}
 
-success "Fichier .env créé"
+main() {
+    command -v docker >/dev/null 2>&1 || error "Docker n'est pas installé. Voir https://docs.docker.com/get-docker/"
+    docker compose version >/dev/null 2>&1 || error "Docker Compose n'est pas installé ou n'est pas à jour."
 
-# Afficher le token
-echo ""
-echo "╔════════════════════════════════════════════════════════╗"
-echo "║          🔐 Token d'authentification                   ║"
-echo "╚════════════════════════════════════════════════════════╝"
-echo ""
-echo "Votre token (à copier dans ARK Stock):"
-echo ""
-echo -e "${GREEN}${AUTH_TOKEN}${NC}"
-echo ""
-warning "⚠️  IMPORTANT: Sauvegardez ce token dans un endroit sûr!"
-echo ""
+    mkdir -p "$INSTALL_DIR"
+    cd "$INSTALL_DIR"
 
-# Démarrer automatiquement si non-interactif (curl | bash)
-# Sinon demander confirmation
-START_NOW="o"
-if [ -t 0 ]; then
-    # Terminal interactif, demander confirmation
-    read -p "Voulez-vous démarrer le Print Server maintenant? (O/n): " START_NOW
-    START_NOW=${START_NOW:-o}
-else
-    # Non-interactif (curl | bash), démarrer automatiquement
-    info "Mode non-interactif détecté, démarrage automatique..."
-fi
+    info "Téléchargement de la configuration..."
+    curl -fsSL "${SOURCE_URL}/docker-compose.yml" -o docker-compose.yml.new || error "Téléchargement impossible."
+    if [ -f docker-compose.yml ] && ! cmp -s docker-compose.yml docker-compose.yml.new; then
+        cp docker-compose.yml "docker-compose.yml.$(date +%Y%m%d%H%M%S).bak"
+    fi
+    mv docker-compose.yml.new docker-compose.yml
 
-if [[ ! "$START_NOW" =~ ^[Nn]$ ]]; then
+    if [ -f .env ]; then
+        chmod 600 .env
+        info "Fichier .env existant conservé, le token ne change pas."
+    else
+        create_env
+    fi
+
     info "Démarrage du Print Server..."
     docker compose pull
-    docker compose up -d
+    docker compose up -d --no-build
 
-    # Attendre que le service soit prêt
-    sleep 5
-
-    # Vérifier le statut
-    if docker compose ps | grep -qE "(running|Up)"; then
-        success "Print Server démarré avec succès!"
-        echo ""
-        echo "📍 URL locale: http://localhost:8099"
-        echo "🔌 API: http://localhost:8099/api/print"
-        echo ""
-        info "Pour voir les logs: cd ${INSTALL_DIR} && docker compose logs -f"
-
-        # Test de connectivité
-        echo ""
-        info "Test de connectivité..."
-        sleep 2
-        if curl -s http://localhost:8099/health > /dev/null 2>&1; then
-            success "✅ Print Server répond correctement!"
-        else
-            warning "⚠️  Le serveur démarre, patientez quelques secondes..."
+    local port
+    port="$(sed -n 's/^PORT=//p' .env | tail -n 1)"
+    port="${port:-8099}"
+    for _ in $(seq 1 20); do
+        if curl -fs "http://127.0.0.1:${port}/health" >/dev/null 2>&1; then
+            success "Print Server démarré : http://localhost:${port}"
+            echo ""
+            echo "Prochaines étapes :"
+            echo "1. Configurer Cloudflare Tunnel vers http://localhost:${port}"
+            echo "2. Dans ARK Stock, ouvrir les réglages d'impression et saisir l'adresse du tunnel et le token"
+            return 0
         fi
-    else
-        error "Échec du démarrage. Vérifiez les logs avec: cd ${INSTALL_DIR} && docker compose logs"
-    fi
-else
-    info "Pour démarrer plus tard: cd ${INSTALL_DIR} && docker compose up -d"
-fi
+        sleep 1
+    done
+    error "Le serveur ne répond pas. Voir : cd ${INSTALL_DIR} && docker compose logs"
+}
 
-echo ""
-echo "╔════════════════════════════════════════════════════════╗"
-echo "║              Prochaines étapes                         ║"
-echo "╚════════════════════════════════════════════════════════╝"
-echo ""
-echo "1. ✅ Configurez Cloudflare Tunnel pour exposer le serveur"
-echo "2. ✅ Connectez-vous à ARK Stock"
-echo "3. ✅ Allez dans Profil → Paramètres d'impression"
-echo "4. ✅ Configurez:"
-echo "   - URL: https://votre-tunnel.com (ou http://localhost:8099 en local)"
-echo "   - Token: ${AUTH_TOKEN}"
-echo ""
-echo "📚 Documentation complète: https://github.com/schmidmatthieu/ark-print-server"
-echo ""
-success "Installation terminée!"
+# Tout est lu avant d'être exécuté : un téléchargement coupé ne lance rien.
+main "$@"

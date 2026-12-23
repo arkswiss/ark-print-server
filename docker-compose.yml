@@ -1,42 +1,30 @@
 services:
   ark-print-server:
     build: .
-    image: arkswiss/ark-print-server:latest
+    image: arkswiss/ark-print-server:${ARK_PRINT_VERSION:-latest}
     container_name: ark-print-server
     restart: unless-stopped
     ports:
-      - "8099:8099"
+      # Ouvert à cet ordinateur seulement. Voir BIND_ADDRESS dans .env.example.
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8099}:8099"
     environment:
-      # Configuration imprimante
-      PRINTER_IP: ${PRINTER_IP:-10.1.55.150}
+      PRINTER_IP: ${PRINTER_IP:?Indiquer PRINTER_IP dans .env}
       PRINTER_PORT: ${PRINTER_PORT:-9100}
-
-      # Token de sécurité (générer avec: openssl rand -hex 32)
-      AUTH_TOKEN: ${AUTH_TOKEN}
-
-      # Configuration serveur
-      PORT: ${PORT:-8099}
-      HOST: ${HOST:-0.0.0.0}
+      AUTH_TOKEN: ${AUTH_TOKEN:?Indiquer AUTH_TOKEN dans .env, à créer avec openssl rand -hex 32}
       LOG_LEVEL: ${LOG_LEVEL:-info}
-
-      # Retry configuration
       MAX_RETRIES: ${MAX_RETRIES:-3}
       RETRY_DELAY_MS: ${RETRY_DELAY_MS:-2000}
-
     volumes:
-      # Persist logs
-      - ./logs:/app/logs
+      - logs:/app/logs
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "3"
 
-    networks:
-      - ark-network
-
-    healthcheck:
-      test: ["CMD", "node", "-e", "require('http').get('http://localhost:8099/health', (r) => {process.exit(r.statusCode === 200 ? 0 : 1)})"]
-      interval: 30s
-      timeout: 3s
-      retries: 3
-      start_period: 5s
-
-networks:
-  ark-network:
-    driver: bridge
+volumes:
+  logs:

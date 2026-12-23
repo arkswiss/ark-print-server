@@ -1,11 +1,13 @@
 node_modules
 npm-debug.log
-.env
-.env.example
+.env*
 .git
 .gitignore
 README.md
-logs/*.log
+logs
+dist
+test
+.worktrees
 *.md
 .DS_Store
 .vscode
