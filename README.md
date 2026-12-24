@@ -1,6 +1,6 @@
 # 🖨️ ARK Print Server
 
-Print Server pour imprimantes ZPL - Compatible avec ARK Stock
+Imprime les étiquettes d'ARK Stock sur une imprimante Zebra de votre réseau.
 
 [![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
 [![Node.js](https://img.shields.io/badge/node.js-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org/)
@@ -8,37 +8,36 @@ Print Server pour imprimantes ZPL - Compatible avec ARK Stock
 
 ## 📖 À propos
 
-ARK Print Server est un serveur d'impression léger qui permet d'imprimer sur des imprimantes ZPL (Zebra Programming Language) depuis n'importe où sur Internet de manière sécurisée. Il est conçu pour fonctionner avec **ARK Stock** en mode cloud.
-
-### Cas d'usage typique
+ARK Stock est en ligne, votre imprimante est dans vos locaux. ARK Print Server fait le lien. Il tourne sur un ordinateur de votre réseau, reçoit les étiquettes et les envoie à l'imprimante.
 
 ```
-Instance ARK Stock (cloud)
+ARK Stock (en ligne)
          ↓
-   Cloudflare Tunnel (sécurisé)
+   Tunnel Cloudflare
          ↓
-   Print Server (réseau local)
+   Print Server (un ordinateur de votre réseau)
          ↓
-   Imprimante ZPL (locale)
+   Imprimante ZPL (même réseau)
 ```
 
-## ✨ Fonctionnalités
+L'imprimante doit comprendre le ZPL et être reliée au réseau, par câble ou en Wi-Fi. Une imprimante branchée en USB ne fonctionne pas avec ce serveur.
 
-- 🐳 **Installation Docker simplifiée** - Un seul script pour tout installer
-- 🔐 **Authentification par token** - Sécurisé par défaut
-- 🌐 **Compatible Cloudflare Tunnel** - Exposition sécurisée sans ouvrir de ports
-- 📊 **Interface web de monitoring** - Visualisation en temps réel
-- 🔄 **Retry automatique** - Gestion des erreurs réseau
-- 📝 **Logs détaillés** - Débogage facile
-- 🏥 **Health checks** - Monitoring Docker intégré
+## ✨ Ce qu'il fait
+
+- Il s'installe avec Docker en une commande.
+- Il demande un jeton pour chaque impression.
+- Il fonctionne avec un tunnel Cloudflare, sans ouvrir de port sur votre réseau.
+- Il essaie plusieurs fois si l'imprimante ne répond pas tout de suite.
+- Il garde un journal des impressions, sans le contenu des étiquettes.
+- Il a une page de réglages, sur l'ordinateur où il est installé.
 
 ## 🚀 Installation rapide
 
-### Prérequis
+### Avant de commencer
 
-- Docker Desktop installé ([télécharger](https://www.docker.com/products/docker-desktop))
-- Une imprimante ZPL sur le réseau local
-- (Optionnel) Un compte Cloudflare pour le tunnel
+- Docker installé et démarré ([télécharger](https://docs.docker.com/get-docker/))
+- L'adresse IP de l'imprimante
+- Un compte Cloudflare pour le tunnel
 
 ### Installation en une commande
 
@@ -46,7 +45,7 @@ Instance ARK Stock (cloud)
 curl -fsSL https://raw.githubusercontent.com/arkswiss/ark-print-server/main/install.sh | bash
 ```
 
-Le script demande l'adresse IP de l'imprimante, crée un token et démarre le serveur. Sans terminal, indiquez l'adresse avant de lancer le script :
+Le script demande l'adresse de l'imprimante, crée un jeton et démarre le serveur. Sans terminal, donnez l'adresse dans la commande.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/arkswiss/ark-print-server/main/install.sh | PRINTER_IP=192.168.1.50 bash
@@ -54,81 +53,96 @@ curl -fsSL https://raw.githubusercontent.com/arkswiss/ark-print-server/main/inst
 
 ### Mise à jour
 
-Relancez la même commande. Le fichier `.env` et le token sont conservés.
+Ouvrez `http://localhost:8099/health` sur l'ordinateur du serveur pour voir la version en place. La suite dépend de l'installation d'origine.
 
-Depuis la version qui suit 1.0.2, le serveur écoute seulement sur l'ordinateur où il est installé. Si `cloudflared` tourne sur une autre machine, ajoutez `BIND_ADDRESS=0.0.0.0` (Docker) ou `HOST=0.0.0.0` (Node.js ou exécutable) dans `.env`, et limitez l'accès au port 8099 avec le pare-feu.
+| Installation | Mise à jour |
+|---|---|
+| Commande ci-dessus | Relancez la même commande. Les réglages et le jeton sont gardés. |
+| Docker Compose dans un autre dossier | Même commande, en terminant par `ARK_PRINT_INSTALL_DIR="/chemin/du/dossier" bash`. |
+| `docker run` | Notez les réglages affichés par `docker inspect ark-print-server`. Lancez `docker pull arkswiss/ark-print-server`, supprimez le conteneur, puis relancez votre commande avec le même `AUTH_TOKEN`. |
+| Exécutable | Arrêtez le programme et remplacez le fichier. Gardez `.env` à côté. |
+| Node.js | Lancez `git pull`, puis `npm ci --omit=dev`, et redémarrez le serveur. |
 
-## 📦 Installation manuelle
+#### Depuis la version 1.0.2 ou une version plus ancienne
 
-### Option 1 : Docker Compose (recommandé)
+- **Imprimante en USB.** Gardez votre version, celle-ci imprime seulement par le réseau. L'installateur s'arrête sans rien changer.
+- **Tunnel sur une autre machine.** Le serveur répond maintenant sur son ordinateur seulement. Ajoutez `BIND_ADDRESS=0.0.0.0` (Docker) ou `HOST=0.0.0.0` (sans Docker) dans `.env`, et limitez l'accès au port 8099 avec le pare-feu.
+- **Jeton court.** Le serveur demande 16 caractères au moins.
+
+Après la mise à jour, changez le jeton dans `.env` et dans ARK Stock. Avec Docker, lancez ensuite `docker compose up -d` dans le dossier du serveur.
+
+## 📦 Autres installations
+
+### Docker Compose
 
 ```bash
-# Cloner le repository
 git clone https://github.com/arkswiss/ark-print-server.git
 cd ark-print-server
 
-# Copier et configurer .env
+# Indiquer PRINTER_IP et AUTH_TOKEN
 cp .env.example .env
-nano .env  # Éditer avec vos paramètres
+nano .env
 
-# Démarrer
 docker compose up -d
 ```
 
-### Option 2 : Docker Run
+### Docker seul
 
 ```bash
+# Jeton à copier dans ARK Stock
+JETON=$(openssl rand -hex 32)
+echo "$JETON"
+
 docker run -d \
   --name ark-print-server \
   --restart unless-stopped \
   -p 127.0.0.1:8099:8099 \
   -e PRINTER_IP=192.168.1.50 \
-  -e PRINTER_PORT=9100 \
-  -e AUTH_TOKEN=$(openssl rand -hex 32) \
+  -e AUTH_TOKEN="$JETON" \
   -v ark-print-logs:/app/logs \
   arkswiss/ark-print-server:latest
 ```
 
-### Option 3 : Node.js natif
+### Node.js 22 ou plus récent
 
 ```bash
-# Cloner et installer
 git clone https://github.com/arkswiss/ark-print-server.git
 cd ark-print-server
-npm install
+npm ci --omit=dev
 
-# Configurer
+# Indiquer PRINTER_IP
 cp .env.example .env
 nano .env
 
-# Démarrer
 npm start
 ```
 
-### Option 4 : Exécutable
+### Exécutable
 
-Téléchargez l'exécutable depuis les [versions publiées](https://github.com/arkswiss/ark-print-server/releases) et vérifiez son empreinte avec `SHA256SUMS`. Placez un fichier `.env` à côté. S'il ne contient pas d'`AUTH_TOKEN`, le premier démarrage en ajoute un.
+1. Téléchargez le fichier de votre système depuis les [versions publiées](https://github.com/arkswiss/ark-print-server/releases) et comparez son empreinte avec `SHA256SUMS`.
+2. Placez un fichier `.env` à côté, avec au moins `PRINTER_IP`. Sans `AUTH_TOKEN`, le premier démarrage en ajoute un.
+3. Sur macOS et Linux, lancez `chmod +x` sur le fichier. Si macOS le bloque, lancez aussi `xattr -d com.apple.quarantine ark-print-server-mac`.
 
-## ⚙️ Configuration
+## ⚙️ Réglages
 
-### Variables d'environnement
+Ils se trouvent dans le fichier `.env`.
 
-| Variable | Description | Défaut | Requis |
-|----------|-------------|---------|---------|
-| `PRINTER_IP` | Adresse IP de l'imprimante ZPL | - | ✅ |
-| `PRINTER_PORT` | Port de l'imprimante | `9100` | ✅ |
-| `AUTH_TOKEN` | Token d'authentification, 16 caractères au moins | Créé au premier démarrage hors Docker | ✅ |
-| `PORT` | Port du serveur | `8099` | ❌ |
-| `HOST` | Adresse d'écoute hors Docker | `127.0.0.1` | ❌ |
-| `BIND_ADDRESS` | Adresse publiée par Docker Compose | `127.0.0.1` | ❌ |
-| `LOG_LEVEL` | Niveau de logs | `info` | ❌ |
-| `MAX_RETRIES` | Tentatives max | `3` | ❌ |
-| `RETRY_DELAY_MS` | Délai entre tentatives | `2000` | ❌ |
+| Nom | Rôle | Par défaut |
+|---|---|---|
+| `PRINTER_IP` | Adresse IP de l'imprimante, obligatoire | |
+| `PRINTER_PORT` | Port de l'imprimante | `9100` |
+| `AUTH_TOKEN` | Jeton d'accès, 16 caractères au moins. Obligatoire avec Docker | Créé au premier démarrage sans Docker |
+| `PORT` | Port du serveur | `8099` |
+| `BIND_ADDRESS` | Adresse d'écoute avec Docker | `127.0.0.1` |
+| `HOST` | Adresse d'écoute sans Docker | `127.0.0.1` |
+| `MAX_RETRIES` | Nombre d'essais pour joindre l'imprimante, 10 au plus | `3` |
+| `RETRY_DELAY_MS` | Attente entre deux essais, en millisecondes | `2000` |
+| `LOG_LEVEL` | Détail des journaux | `info` |
 
-### Générer un token sécurisé
+### Créer un jeton
 
 ```bash
-# macOS / Linux
+# macOS et Linux
 openssl rand -hex 32
 
 # Windows (PowerShell)
@@ -137,9 +151,9 @@ $b = New-Object byte[] 32
 -join ($b | ForEach-Object { $_.ToString("x2") })
 ```
 
-## 🌐 Cloudflare Tunnel
+## 🌐 Tunnel Cloudflare
 
-Pour exposer votre Print Server local de manière sécurisée :
+Le tunnel permet à ARK Stock de joindre le serveur sans ouvrir de port sur votre réseau.
 
 ### 1. Installer cloudflared
 
@@ -155,16 +169,12 @@ sudo dpkg -i cloudflared-linux-amd64.deb
 choco install cloudflared
 ```
 
-### 2. Configurer le tunnel
+### 2. Régler le tunnel
 
 ```bash
-# Login
 cloudflared tunnel login
-
-# Créer un tunnel
 cloudflared tunnel create ark-print
 
-# Configurer (créer config.yml)
 cat > ~/.cloudflared/config.yml << EOF
 tunnel: <tunnel-id>
 credentials-file: /Users/your-user/.cloudflared/<tunnel-id>.json
@@ -175,34 +185,32 @@ ingress:
   - service: http_status:404
 EOF
 
-# Router DNS
 cloudflared tunnel route dns ark-print ark-print.votredomaine.com
-
-# Démarrer
 cloudflared tunnel run ark-print
 ```
 
-### 3. Automatiser avec systemd (Linux)
+### 3. Le démarrer avec l'ordinateur (Linux)
 
 ```bash
 sudo cloudflared service install
-sudo systemctl start cloudflared
-sudo systemctl enable cloudflared
+sudo systemctl enable --now cloudflared
 ```
 
 ## 🔧 Utilisation
 
-### Interface Web
+### Dans ARK Stock
 
-Ouvrez `http://localhost:8099` sur l'ordinateur où tourne le serveur, puis saisissez l'`AUTH_TOKEN` du fichier `.env`. La page règle l'imprimante, envoie une étiquette de test et cherche les imprimantes du réseau.
+Ouvrez les réglages d'impression, saisissez l'adresse du tunnel et le jeton, puis testez la connexion.
 
-Cette page et ses routes ne répondent ni par le tunnel ni depuis un autre poste. Pour un serveur sans écran, passez par `ssh -L 8099:localhost:8099 utilisateur@serveur`.
+### Page de réglages
 
-Avec Docker, un changement fait dans la page dure jusqu'au prochain redémarrage. Modifiez aussi `.env` pour le conserver. La recherche d'imprimantes y voit seulement le réseau interne de Docker.
+Ouvrez `http://localhost:8099` sur l'ordinateur du serveur et saisissez l'`AUTH_TOKEN` du fichier `.env`. La page règle l'imprimante, envoie une étiquette de test et cherche les imprimantes du réseau.
 
-### API REST
+Elle ne s'ouvre ni par le tunnel ni depuis un autre poste. Pour un serveur sans écran, passez par `ssh -L 8099:localhost:8099 utilisateur@serveur`.
 
-#### Imprimer une étiquette
+Avec Docker, un changement fait dans la page dure jusqu'au prochain redémarrage. Modifiez aussi `.env` pour le garder. La recherche d'imprimantes y voit seulement le réseau interne de Docker.
+
+### Imprimer depuis un autre logiciel
 
 ```bash
 curl -X POST http://localhost:8099/api/print \
@@ -214,147 +222,84 @@ curl -X POST http://localhost:8099/api/print \
   }'
 ```
 
-ARK Stock envoie aussi le ZPL brut avec `Content-Type: application/x-zpl`.
+Le ZPL brut est aussi accepté, avec `Content-Type: application/x-zpl`.
 
 | Réponse | Sens |
 |---|---|
 | `200` | Étiquette envoyée |
 | `202` | Long lot encore en cours d'envoi, ne pas le relancer |
-| `401` | Token absent ou faux |
+| `401` | Jeton absent ou faux |
 | `502` | Imprimante injoignable ou envoi interrompu, voir le message |
-| `503` | File pleine ou imprimante non configurée |
+| `503` | Trop d'étiquettes en attente, ou imprimante à régler |
 
-#### Healthcheck
+### État du serveur
 
 ```bash
 curl http://localhost:8099/health
 ```
 
-Réponse :
 ```json
 {
   "success": true,
   "status": "healthy",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "uptime": 3600
 }
 ```
 
-`GET /api/health` donne le même état et vérifie en plus le token.
+`GET /api/health` donne le même état et contrôle en plus le jeton.
 
-## 📊 Monitoring
+## 📊 Journaux
 
-### Docker
+Ils ne contiennent ni jeton ni contenu d'étiquette.
 
-```bash
-# Voir les logs
-docker logs ark-print-server -f
+- Avec Docker, lancez `docker logs -f ark-print-server`.
+- Sans Docker, ouvrez `combined.log` ou `error.log` dans le dossier `logs`, à côté du programme.
 
-# Statut du container
-docker ps | grep ark-print-server
-
-# Statistiques
-docker stats ark-print-server
-```
-
-### Logs
-
-Les logs sont stockés dans `logs/`, ou dans le volume `logs` avec Docker. Ils ne contiennent ni token ni contenu d'étiquette. Pour un exécutable autonome, placez le fichier `.env` à côté du binaire ; les logs sont alors écrits dans le sous-dossier `logs/` à cet emplacement. Si le dossier du binaire est en lecture seule, définissez `ARK_PRINT_DATA_DIR` vers un dossier accessible en écriture avant le démarrage. L’exécutable y lira le fichier `.env` et y créera `logs/`.
-- `combined.log` - Tous les logs
-- `error.log` - Erreurs uniquement
-
-```bash
-# Suivre les logs en temps réel
-tail -f logs/combined.log
-
-# Filtrer les erreurs
-grep ERROR logs/combined.log
-```
+Si le dossier du programme est en lecture seule, indiquez un autre dossier dans la variable `ARK_PRINT_DATA_DIR` avant le démarrage. Le serveur y lira `.env` et y écrira ses journaux.
 
 ## 🔍 Dépannage
 
-### L'imprimante n'est pas trouvée
+### L'imprimante n'imprime pas
 
-```bash
-# Tester la connectivité
-ping 192.168.1.50
+- Vérifiez qu'elle est allumée, reliée au réseau et chargée en étiquettes.
+- Testez son adresse depuis l'ordinateur du serveur avec `ping 192.168.1.50`, puis `nc -zv 192.168.1.50 9100`.
+- Regardez les journaux.
 
-# Tester le port
-nc -zv 192.168.1.50 9100
-# ou
-telnet 192.168.1.50 9100
-```
+### ARK Stock ne joint pas le serveur
+
+- Vérifiez que `http://localhost:8099/health` répond sur l'ordinateur du serveur.
+- Vérifiez que le tunnel tourne.
+- Si le tunnel est sur une autre machine, réglez `BIND_ADDRESS` ou `HOST`.
+
+### Le jeton est refusé
+
+Copiez à nouveau la valeur d'`AUTH_TOKEN` dans ARK Stock, sans espace.
 
 ### Docker ne démarre pas
 
 ```bash
-# Vérifier les logs
 docker logs ark-print-server
-
-# Redémarrer
 docker restart ark-print-server
-
-# Rebuild complet
-docker compose down
-docker compose up -d --build
 ```
 
-### Erreur d'authentification
-
-- Vérifiez que le token dans ARK Stock correspond exactement
-- Le token doit compter 16 caractères au moins, sans espace
-
-### Timeout lors de l'impression
-
-- Vérifiez que l'imprimante est allumée et en réseau
-- Vérifiez que le câble réseau est branché
-- Essayez d'augmenter `MAX_RETRIES` et `RETRY_DELAY_MS`
-
 ## 🛠️ Développement
-
-### Lancer en mode développement
 
 ```bash
 npm install
 npm run dev
-```
-
-### Tests
-
-```bash
 npm test
-```
 
-### Build Docker local
-
-```bash
+# Image Docker locale
 docker build -t ark-print-server:dev .
-docker run -p 127.0.0.1:8099:8099 --env-file .env ark-print-server:dev
+docker run --rm -p 127.0.0.1:8099:8099 --env-file .env -e HOST=0.0.0.0 ark-print-server:dev
 ```
 
-## 📚 Documentation
+## 🤝 Aide
 
-- [Guide d'installation complet](https://docs.ark.swiss/print-server)
-- [Documentation API](https://docs.ark.swiss/print-server/api)
-- [FAQ](https://docs.ark.swiss/print-server/faq)
-- [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/)
+- 📧 [info@ark.swiss](mailto:info@ark.swiss)
+- 🐛 [Signaler un problème](https://github.com/arkswiss/ark-print-server/issues)
 
-## 🤝 Support
-
-- 📧 Email : [info@ark.swiss](mailto:info@ark.swiss)
-- 🐛 Issues : [GitHub Issues](https://github.com/arkswiss/ark-print-server/issues)
-- 💬 Discussions : [GitHub Discussions](https://github.com/arkswiss/ark-print-server/discussions)
-
-## 📝 License
+## 📝 Licence
 
 MIT © 2025 ARK Stock
-
-## 🙏 Remerciements
-
-- [Zebra Technologies](https://www.zebra.com/) pour le langage ZPL
-- [Cloudflare](https://www.cloudflare.com/) pour Cloudflare Tunnel
-- [Docker](https://www.docker.com/) pour la conteneurisation
-
----
-
-Fait avec ❤️ par [ARK Stock](https://ark.swiss)

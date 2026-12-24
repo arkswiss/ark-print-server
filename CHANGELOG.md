@@ -1,69 +1,46 @@
-# Changelog
+# Journal des versions
 
-All notable changes to ARK Print Server will be documented in this file.
+## [1.0.3] - 2026-12-24
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Nous conseillons d'installer cette version, puis de changer le jeton.
 
-## [Unreleased]
+### À lire avant la mise à jour
 
-### Security
-- The server no longer hands out its token. The settings page asks for it.
-- The settings page and its routes only answer on the computer running the server, never through the tunnel.
-- Other websites can no longer read responses from the server.
-- The printer address must be a private IPv4 address, and settings can no longer inject lines into `.env`.
-- Startup fails with an example token or a token shorter than 16 characters.
-- `.env` is readable by its owner only. `/health` and errors no longer show the printer address.
-- Requests without a valid token are refused before their body is read.
-- Labels, tokens and metadata stay out of the logs.
-- Updated dependencies, Node.js 24 image and executables.
+- L'imprimante doit être reliée au réseau. Sur un poste qui imprime en USB, l'installateur s'arrête sans rien changer.
+- Le serveur répond maintenant sur l'ordinateur où il est installé seulement. Si le tunnel Cloudflare tourne sur une autre machine, ajoutez `BIND_ADDRESS=0.0.0.0` (Docker) ou `HOST=0.0.0.0` (sans Docker) dans `.env`.
+- Le jeton doit compter 16 caractères au moins.
+- Une installation avec Node.js demande la version 22 ou une plus récente.
 
-### Changed
-- The server listens on `127.0.0.1` by default. Set `BIND_ADDRESS` (Docker) or `HOST` when the tunnel runs on another machine.
-- `install.sh` keeps the existing `.env` and token when run again.
-- `PRINTER_IP` has no default value anymore.
+### Changements
 
-### Fixed
-- An unreachable printer is reported as an error. It was reported as a success.
-- Labels are sent one at a time, and a label that started printing is never sent twice.
-- Raw ZPL (`application/x-zpl`) and `GET /api/health`, both used by ARK Stock, are supported.
-- Without `AUTH_TOKEN`, the generated token is saved and stays the same after a restart.
+- La page de réglages demande le jeton et s'ouvre seulement sur l'ordinateur du serveur.
+- Relancer l'installateur garde les réglages et le jeton. Il contrôle le poste avant de remplacer l'ancienne version.
+- Le bouton « Tester la connexion » d'ARK Stock fonctionne avec ce serveur.
+- L'adresse de l'imprimante est à indiquer, il n'y a plus d'adresse par défaut.
 
-### Removed
-- Obsolete `extract-to-repo.sh`, `test-install.sh` and `README.old.md`.
+### Corrections
+
+- Une imprimante éteinte ou introuvable donne une erreur. L'étiquette était annoncée comme imprimée.
+- Les étiquettes passent une par une, et le serveur ne renvoie jamais une étiquette déjà commencée.
+- Les étiquettes qu'ARK Stock envoie en ZPL brut sont acceptées.
+- Sans jeton dans `.env`, le serveur en crée un et le garde après un redémarrage.
+
+### Sécurité
+
+- Accès au serveur et fichier de réglages mieux protégés.
+- Composants à jour, avec Node.js 24.
+
+## [1.0.2] - 2026-11-28
+
+- Mise à jour d'un composant de développement.
 
 ## [1.0.1] - 2026-11-17
 
-- Add subtle grain to the configuration backgrounds to reduce color banding.
-- Store configuration and logs beside the standalone executable so it can start and save settings.
+- Les fonds de la page de réglages ont un léger grain qui atténue les bandes de couleur.
+- Les exécutables démarrent et enregistrent leurs réglages. Le fichier `.env` et les journaux sont à côté du programme.
 
 ## [1.0.0] - 2025-10-10
 
-### Added
-- Initial release of ARK Print Server
-- Express REST API with authentication
-- Web UI for printer configuration
-- TCP/IP communication with ZPL printers
-- Automatic retry mechanism on connection failures
-- Complete logging system with Winston
-- Health check endpoint
-- Queue management for print jobs
-- Support for Windows, macOS, and Linux
-- Token-based authentication
-- Configuration management via web UI and API
-- Test print functionality
-- Multi-language support preparation
-- Comprehensive documentation
-
-### Security
-- Secure token authentication for all API endpoints
-- Token stored as private field in configuration
-- HTTPS support via Cloudflare Tunnel
-- No direct network exposure required
-
-### Documentation
-- Complete README with installation guide
-- API documentation
-- Troubleshooting section
-- Security best practices
-- Examples for all major operating systems
+- Première version, qui relie ARK Stock à une imprimante ZPL du réseau local.
+- Page de réglages, étiquette de test et accès par jeton.
+- Image Docker, exécutables pour Windows, macOS et Linux.
