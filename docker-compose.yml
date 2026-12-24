@@ -16,6 +16,8 @@ services:
       RETRY_DELAY_MS: ${RETRY_DELAY_MS:-2000}
     volumes:
       - logs:/app/logs
+    networks:
+      - ark-network
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -28,3 +30,8 @@ services:
 
 volumes:
   logs:
+
+# Même réseau que les versions précédentes, car un tunnel lancé dans un conteneur peut y être relié.
+networks:
+  ark-network:
+    driver: bridge

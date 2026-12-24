@@ -142,6 +142,13 @@ test('Docker n’expose le serveur qu’à l’ordinateur et exige un token', ()
   assert.match(compose, /AUTH_TOKEN: \$\{AUTH_TOKEN:\?/);
 });
 
+test('un tunnel lancé dans un conteneur retrouve le serveur après une mise à jour', () => {
+  // Le réseau doit rester celui des versions 1.0.0 à 1.0.2, au même nom et avec les mêmes options.
+  const compose = fs.readFileSync(path.join(root, 'docker-compose.yml'), 'utf8');
+  assert.match(compose, /^    networks:\n      - ark-network\n/m);
+  assert.match(compose, /^networks:\n  ark-network:\n    driver: bridge\n/m);
+});
+
 test('le dépôt public ne propose plus l’adresse d’une imprimante réelle', () => {
   const files = ['.env.example', 'README.md', 'docker-compose.yml', 'install.sh', 'src/config.js', 'src/web-ui/index.html'];
   for (const file of files) {
