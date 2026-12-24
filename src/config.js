@@ -43,6 +43,24 @@ function readInt(name, fallback, min, max) {
   return value;
 }
 
+// A label waits 8 seconds for the printer at most, so larger retry settings change nothing.
+// They are brought back within bounds: an old .env must not stop the server after an update.
+function readBounded(name, fallback, min, max) {
+  const value = parseInt(process.env[name], 10);
+  return Number.isNaN(value) ? fallback : Math.min(Math.max(value, min), max);
+}
+
+// An unreleased build printed over USB. Started with its settings, this server would look
+// healthy and refuse every label.
+function checkPrinterMode() {
+  if (/^\s*usb\s*$/i.test(process.env.PRINTER_MODE || '')) {
+    throw new Error(
+      'PRINTER_MODE=usb is not supported, this version prints over the network only. ' +
+      'To keep printing over USB, go back to the version installed before.'
+    );
+  }
+}
+
 const PUBLIC_TOKENS = ['your-secure-token-here', 'your-auth-token', 'your_token'];
 const MIN_TOKEN_LENGTH = 16;
 
@@ -64,6 +82,7 @@ function readToken() {
 }
 
 function loadConfig() {
+  checkPrinterMode();
   return {
     envPath,
     logsDir: path.join(dataDir, 'logs'),
@@ -85,8 +104,8 @@ function loadConfig() {
     logLevel: process.env.LOG_LEVEL || 'info',
 
     // Connection attempts
-    maxRetries: readInt('MAX_RETRIES', 3, 1, 10),
-    retryDelay: readInt('RETRY_DELAY_MS', 2000, 0, 60000)
+    maxRetries: readBounded('MAX_RETRIES', 3, 1, 10),
+    retryDelay: readBounded('RETRY_DELAY_MS', 2000, 0, 60000)
   };
 }
 

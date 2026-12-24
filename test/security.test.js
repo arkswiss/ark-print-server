@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const { TOKEN, bearer, fakePrinter, postJson, request, spawnServer, startServer } = require('./helpers');
+const { TOKEN, bearer, fakePrinter, postJson, refusedStart, request, startServer } = require('./helpers');
 
 // Ce que cloudflared transmet pour une requête venue d'Internet.
 const TUNNEL = { Host: 'print.example.test', 'Cf-Ray': 'test', 'Cf-Connecting-Ip': '203.0.113.7' };
@@ -121,11 +121,9 @@ test('un jeton absent, faux ou mal présenté est refusé', async (t) => {
 
 test('le serveur refuse de démarrer avec un jeton public ou trop court', async (t) => {
   for (const AUTH_TOKEN of ['your-secure-token-here', 'YOUR_TOKEN', 'court']) {
-    const server = spawnServer(t, { AUTH_TOKEN, PORT: '0' });
-    const timer = setTimeout(() => server.child.kill('SIGKILL'), 4000);
-    const code = await server.exited;
-    clearTimeout(timer);
+    const { code, output } = await refusedStart(t, { AUTH_TOKEN });
     assert.equal(code, 1, `démarrage accepté avec « ${AUTH_TOKEN} »`);
+    assert.match(output, /AUTH_TOKEN/);
   }
 });
 

@@ -1,8 +1,10 @@
 const assert = require('node:assert/strict');
-const { setTimeout: delay } = require('node:timers/promises');
+const fs = require('node:fs');
 const http = require('node:http');
+const path = require('node:path');
 const test = require('node:test');
-const { bearer, fakePrinter, freePort, postJson, request, startServer } = require('./helpers');
+const { setTimeout: delay } = require('node:timers/promises');
+const { bearer, fakePrinter, freePort, postJson, refusedStart, request, startServer } = require('./helpers');
 
 const zplHeaders = { ...bearer(), 'Content-Type': 'application/x-zpl' };
 const postZpl = (port, body) => request(port, { method: 'POST', path: '/api/print', headers: zplHeaders, body });
@@ -126,6 +128,20 @@ test('la gestion locale fonctionne avec le jeton', async (t) => {
   assert.equal((await postJson(port, '/api/test', {})).status, 200);
   assert.match(printer.jobs[0].data, /TEST PRINT/);
   assert.equal((await request(port, { path: '/api/queue', headers: bearer() })).json.queue.completed, 1);
+});
+
+test('un poste réglé en USB est refusé au démarrage, avant la première étiquette', async (t) => {
+  const { code, output, dataDir } = await refusedStart(t, { PRINTER_MODE: 'usb', AUTH_TOKEN: '' });
+  assert.equal(code, 1);
+  assert.match(output, /USB/);
+  assert.ok(!fs.existsSync(path.join(dataDir, '.env')), 'aucun jeton ne doit être créé');
+});
+
+test('un nombre d’essais ou un délai trop grand n’empêche pas le démarrage', async (t) => {
+  const { port } = await startServer(t, { MAX_RETRIES: '50', RETRY_DELAY_MS: '90000' });
+  const { config } = (await request(port, { path: '/api/config', headers: bearer() })).json;
+  assert.equal(config.maxRetries, 10);
+  assert.equal(config.retryDelay, 60000);
 });
 
 test('une étiquette en cours se termine avant l’arrêt du service', async (t) => {

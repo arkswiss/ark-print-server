@@ -75,7 +75,8 @@ function spawnServer(t, env = {}, dataDir = fs.mkdtempSync(path.join(os.tmpdir()
   const server = { child, dataDir, output: '' };
   child.stdout.on('data', (chunk) => { server.output += chunk; });
   child.stderr.on('data', (chunk) => { server.output += chunk; });
-  server.exited = new Promise((resolve) => child.on('exit', resolve));
+  // « close » attend aussi la fin des messages, « exit » pourrait en perdre.
+  server.exited = new Promise((resolve) => child.on('close', resolve));
   t.after(async () => {
     child.kill('SIGKILL');
     await server.exited;
@@ -86,7 +87,8 @@ function spawnServer(t, env = {}, dataDir = fs.mkdtempSync(path.join(os.tmpdir()
 async function startServer(t, env = {}, dataDir) {
   const port = await freePort();
   const server = spawnServer(t, { PORT: String(port), ...env }, dataDir);
-  for (let i = 0; i < 100; i++) {
+  // Large, pour une machine très chargée : ce délai ne fait pas partie de ce qui est vérifié.
+  for (const end = Date.now() + 30000; Date.now() < end;) {
     if (server.child.exitCode !== null) throw new Error(`Arrêt au démarrage : ${server.output}`);
     try {
       await request(port, { path: '/health' });
@@ -98,4 +100,14 @@ async function startServer(t, env = {}, dataDir) {
   throw new Error(`Le serveur ne répond pas : ${server.output}`);
 }
 
-module.exports = { TOKEN, bearer, fakePrinter, freePort, postJson, request, spawnServer, startServer };
+// Pour un réglage refusé : le serveur doit s'arrêter de lui-même. Le port est valable,
+// sinon c'est lui qui arrêterait le serveur.
+async function refusedStart(t, env) {
+  const server = spawnServer(t, { PORT: String(await freePort()), ...env });
+  const timer = setTimeout(() => server.child.kill('SIGKILL'), 30000);
+  const code = await server.exited;
+  clearTimeout(timer);
+  return { ...server, code, output: server.output };
+}
+
+module.exports = { TOKEN, bearer, fakePrinter, freePort, postJson, refusedStart, request, startServer };
